@@ -1,0 +1,57 @@
+name: CypherX connection check
+on:
+  push:
+    branches: [cypherx-engine-integration]
+    paths: ['.github/workflows/connection-check.yml']
+permissions: {}
+jobs:
+  openai-authentication:
+    if: github.repository == 'avgrpt030-droid/cypherX'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check OpenAI authentication without generating tokens
+        env:
+          OPENAI_API_KEY: ${{ secrets.CY_REPAIR_OPENAI_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, sys, urllib.request, urllib.error
+          key = os.environ.get("OPENAI_API_KEY", "").strip()
+          if not key:
+              print("CY_REPAIR_OPENAI_API_KEY is missing or unavailable.")
+              sys.exit(1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          request = urllib.request.Request("https://api.openai.com/v1/models", headers={"Authorization": "Bearer " + key})
+          try:
+              with opener.open(request, timeout=20) as response:
+                  print("OpenAI authentication HTTP status:", response.status)
+                  sys.exit(0 if response.status == 200 else 1)
+          except urllib.error.HTTPError as error:
+              print("OpenAI authentication HTTP status:", error.code)
+              sys.exit(1)
+          except Exception:
+              print("Unable to reach OpenAI API.")
+              sys.exit(1)
+          PY
+  runner-secret-presence:
+    if: github.repository == 'avgrpt030-droid/cypherX'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check runner configuration without revealing values
+        env:
+          CALLBACK: ${{ secrets.CY_REPAIR_CALLBACK_SECRET }}
+          GITHUB_PAT: ${{ secrets.CY_REPAIR_GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          missing = False
+          for name, var in (("CY_REPAIR_CALLBACK_SECRET", "CALLBACK"), ("CY_REPAIR_GITHUB_TOKEN", "GITHUB_PAT")):
+              present = bool(os.environ.get(var))
+              print(name + (": present" if present else ": missing or unavailable"))
+              missing |= not present
+          sys.exit(int(missing))
+          PY
