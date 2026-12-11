@@ -136,6 +136,24 @@ def apply_and_test(repo, patch):
             if src.is_symlink() or not src.is_file():
                 raise RuntimeError("Sandbox input must be a regular file")
             shutil.copyfile(src, Path(sandbox) / name)
+        # Verify the actual injected fault, not just the default safe setting.
+        # This trusted regression is separate from the generated target patch.
+        if target_path == "target-app/app.py":
+            regression = """import os
+import unittest
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+import app as target
+
+class InjectedFailureRegression(unittest.TestCase):
+    def test_injected_missing_cart_is_handled(self):
+        with patch.dict(os.environ, {"DEMO_UNSAFE_FAILURE": "true"}), patch.object(target, "BUG_MODE", True), patch.object(target, "notify_cypherx") as notify:
+            response = TestClient(target.app).post("/checkout", json={"cart_id": "repair-regression"})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json().get("detail"), "Cart unavailable")
+            notify.assert_not_called()
+"""
+            (Path(sandbox) / "test_repair_regression.py").write_text(regression, encoding="utf-8")
         Path(sandbox).chmod(0o755)
         cmd = [
         "docker", "run", "--rm", "--network", "none",
