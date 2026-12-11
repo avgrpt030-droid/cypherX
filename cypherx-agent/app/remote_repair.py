@@ -12,6 +12,7 @@ import requests
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 from .db import db, update
+from .runner_identity import verify_identity
 
 router = APIRouter(prefix="/internal/recovery")
 REPO = "avgrpt030-droid/cypherX"
@@ -31,16 +32,25 @@ def enabled():
     return os.getenv("REPAIR_BACKEND", "local").lower() == "github_actions"
 
 def configured():
+    oidc = os.getenv("REPAIR_AUTH", "shared") == "oidc"
+    manual = os.getenv("REPAIR_TRIGGER", "dispatch") == "manual"
     return (enabled()
-            and bool(os.getenv("GITHUB_DISPATCH_TOKEN"))
-            and len(os.getenv("REPAIR_CALLBACK_SECRET", "")) >= 32
+            and (bool(os.getenv("GITHUB_DISPATCH_TOKEN")) or (oidc and manual))
+            and (oidc or len(os.getenv("REPAIR_CALLBACK_SECRET", "")) >= 32)
             and os.getenv("GITHUB_REPO") == REPO
             and bool(os.getenv("RECOVERY_ORG_SLUG")))
 
-def authorize(secret):
-    expected = os.getenv("REPAIR_CALLBACK_SECRET", "")
-    if not configured() or not hmac.compare_digest(secret, expected):
-        raise HTTPException(401, "Unauthorized recovery callback")
+def authorize(secret, authorization, run_id):
+    if not configured():
+        raise HTTPException(401, "Recovery is not configured")
+    if os.getenv("REPAIR_AUTH", "shared") == "oidc":
+        if not authorization.startswith("Bearer "):
+            raise HTTPException(401, "Runner identity required")
+        verify_identity(authorization[7:], run_id)
+    else:
+        expected = os.getenv("REPAIR_CALLBACK_SECRET", "")
+        if not hmac.compare_digest(secret, expected):
+            raise HTTPException(401, "Unauthorized recovery callback")
 
 def dispatch(incident_id, event):
     # Deliberately limit the hosted demo to the known, non-sensitive synthetic
@@ -69,6 +79,8 @@ def dispatch(incident_id, event):
                   (job, incident_id, now + TTL_SECONDS))
         c.execute("UPDATE incidents SET status='queued_remote' WHERE id=?", (incident_id,))
         c.execute("INSERT INTO timeline(incident_id,status) VALUES(?,'queued_remote')", (incident_id,))
+    if os.getenv("REPAIR_TRIGGER", "dispatch") == "manual":
+        return  # Authorized GitHub workflow claims the pending job on demand.
     try:
         response = requests.post(
             f"https://api.github.com/repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches",
@@ -91,21 +103,23 @@ class Claim(BaseModel):
     run_id: str = Field(pattern=r"^[0-9]+-[0-9]+$", max_length=80)
 
 @router.post("/{job}/claim")
-def claim(job: str, body: Claim, x_repair_secret: str = Header(default="")):
-    authorize(x_repair_secret)
+def claim(job: str, body: Claim, x_repair_secret: str = Header(default=""), authorization: str = Header(default="")):
+    authorize(x_repair_secret, authorization, body.run_id)
+    next_job = job == "next" and os.getenv("REPAIR_AUTH") == "oidc" and os.getenv("REPAIR_TRIGGER") == "manual"
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("""SELECT j.incident_id FROM remote_jobs j JOIN incidents i ON i.id=j.incident_id
+        row = c.execute("""SELECT j.job_id,j.incident_id FROM remote_jobs j JOIN incidents i ON i.id=j.incident_id
             JOIN organizations o ON o.id=i.org
-            WHERE j.job_id=? AND j.state='queued' AND j.expires>? AND i.project IS NULL
-            AND o.slug=?""", (job, int(time.time()), os.environ["RECOVERY_ORG_SLUG"])).fetchone()
+            WHERE (j.job_id=? OR ?=1) AND j.state='queued' AND j.expires>? AND i.project IS NULL
+            AND o.slug=? ORDER BY i.id LIMIT 1""", (job, int(next_job), int(time.time()), os.environ["RECOVERY_ORG_SLUG"])).fetchone()
         if not row:
             raise HTTPException(409, "Job unavailable or already claimed")
+        job = row["job_id"]
         c.execute("UPDATE remote_jobs SET state='running',run_id=? WHERE job_id=?", (body.run_id, job))
         c.execute("UPDATE incidents SET status='remote_running' WHERE id=?", (row["incident_id"],))
         c.execute("INSERT INTO timeline(incident_id,status) VALUES(?,'remote_running')", (row["incident_id"],))
     # Fixed synthetic incident evidence; no customer data or stack trace leaves Render.
-    return {"incident_id": row["incident_id"], "event": {
+    return {"job_id": job, "incident_id": row["incident_id"], "event": {
         "service": "checkout-api", "endpoint": "/checkout",
         "error_message": "RuntimeError: Injected checkout failure", "severity": "critical"}}
 
@@ -120,8 +134,8 @@ class Result(BaseModel):
     test_output: Optional[str] = Field(default=None, max_length=4000)
 
 @router.post("/{job}/result")
-def result(job: str, body: Result, x_repair_secret: str = Header(default="")):
-    authorize(x_repair_secret)
+def result(job: str, body: Result, x_repair_secret: str = Header(default=""), authorization: str = Header(default="")):
+    authorize(x_repair_secret, authorization, body.run_id)
     if body.status not in STATUSES:
         raise HTTPException(400, "Unsupported runner status")
     if body.pr_url and not body.pr_url.startswith("https://github.com/" + REPO + "/pull/"):
