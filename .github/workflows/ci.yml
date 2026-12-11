@@ -1,18 +1,47 @@
 name: CypherX tests
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         component: [cypherx-agent, target-app]
-    defaults:
-      run:
-        working-directory: ${{ matrix.component }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
+        if: matrix.component == 'cypherx-agent'
         with:
           python-version: '3.12'
-      - run: pip install -r requirements.txt pytest httpx
-      - run: python -m pytest -q
+      - name: Install trusted portal test dependencies
+        if: matrix.component == 'cypherx-agent'
+        working-directory: cypherx-agent
+        run: pip install -r requirements.txt pytest httpx
+      - name: Test portal and recovery controls
+        if: matrix.component == 'cypherx-agent'
+        working-directory: cypherx-agent
+        run: python -m pytest -q
+      - name: Build target sandbox
+        if: matrix.component == 'target-app'
+        run: docker build -f cypherx-agent/sandbox.Dockerfile -t cypherx-test-runner:latest cypherx-agent
+      - name: Test target without network or credentials
+        if: matrix.component == 'target-app'
+        shell: bash
+        run: |
+          set -euo pipefail
+          box="$(mktemp -d)"
+          trap 'rm -rf "$box"' EXIT
+          for name in app.py test_app.py; do
+            test -f "target-app/$name" && test ! -L "target-app/$name"
+            install -m 0644 "target-app/$name" "$box/$name"
+          done
+          chmod 755 "$box"
+          docker run --rm --network none --memory 512m --cpus 1 --pids-limit 64 \
+            --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$box:/workspace:ro" -w /workspace cypherx-test-runner:latest
