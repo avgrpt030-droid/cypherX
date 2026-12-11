@@ -49,3 +49,26 @@ def test_missing_configuration_never_dispatches():
             remote_repair.dispatch(i, EVENT)
             send.assert_not_called()
         assert db.one(i)["status"] == "awaiting_operator"
+
+def test_manual_queue_without_static_credentials():
+    env = {**ENV, "REPAIR_AUTH": "oidc", "REPAIR_TRIGGER": "manual",
+           "REPAIR_CALLBACK_SECRET": "", "GITHUB_DISPATCH_TOKEN": ""}
+    with tempfile.TemporaryDirectory() as d, patch.object(db, "DB_PATH", Path(d) / "test.db"), patch.dict(os.environ, env), TestClient(app) as client:
+        with db.db() as c:
+            org = c.execute("INSERT INTO organizations(name,slug) VALUES('Demo','demo-test')").lastrowid
+        i = db.create(EVENT)
+        with db.db() as c:
+            c.execute("UPDATE incidents SET org=? WHERE id=?", (org, i))
+        with patch.object(remote_repair.requests, "post") as send:
+            remote_repair.dispatch(i, EVENT)
+            send.assert_not_called()
+        assert db.one(i)["status"] == "queued_remote"
+        assert client.post("/internal/recovery/next/claim", json={"run_id":"123-1"}).status_code == 401
+        with patch.object(remote_repair, "verify_identity") as verify:
+            response = client.post("/internal/recovery/next/claim", json={"run_id":"123-1"},
+                                   headers={"Authorization":"Bearer test-identity"})
+            assert response.status_code == 200
+            verify.assert_called_once_with("test-identity", "123-1")
+            assert response.json()["incident_id"] == i
+            assert client.post("/internal/recovery/next/claim", json={"run_id":"123-1"},
+                               headers={"Authorization":"Bearer test-identity"}).status_code == 409
