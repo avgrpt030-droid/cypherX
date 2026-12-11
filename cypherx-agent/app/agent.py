@@ -277,6 +277,11 @@ def process_incident(incident_id, event, update):
         pr_number = pr["number"]
         update(incident_id, "waiting_for_github_ci", pr_url=pr["html_url"])
         expected_checks = ("test (cypherx-agent)", "test (target-app)") if target_path.startswith("target-app/") else ("test",)
+        if get("RUNNER_BUILTIN_TOKEN", False):
+            # Native-token PR workflows may require maintainer approval.
+            # Local isolation passed, but independent GitHub CI is NOT verified.
+            update(incident_id, "awaiting_review", deploy_result="Isolated tests passed; approve and verify pull request CI manually")
+            return
         wait_for_ci(pr_number, pr["head"]["sha"], expected_checks)
         update(incident_id, "github_ci_passed")
         if not get("AUTO_MERGE", AUTO_MERGE):
