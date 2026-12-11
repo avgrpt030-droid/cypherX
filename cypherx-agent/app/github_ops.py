@@ -29,7 +29,7 @@ def repo_write(method, path, **kwargs):
 def create_pr(branch, title, body):
     return repo_write("POST", "/pulls", json={
         "title": title, "head": branch, "base": get("GITHUB_BASE_BRANCH", "main"),
-        "body": body, "draft": False
+        "body": body, "draft": bool(get("RUNNER_BUILTIN_TOKEN", False))
     })
 
 def get_check_runs(sha):
