@@ -3,11 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       job_id:
-        description: Opaque recovery job ID (no credentials or logs)
-        required: true
+        description: Optional opaque job ID; blank claims the next queued demo
+        required: false
         type: string
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
+  id-token: write
 concurrency:
   group: cypherx-hosted-recovery
   cancel-in-progress: false
@@ -20,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: main
+          ref: ${{ github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -32,9 +34,8 @@ jobs:
         working-directory: cypherx-agent
         env:
           REPAIR_JOB_ID: ${{ inputs.job_id }}
-          REPAIR_CALLBACK_SECRET: ${{ secrets.CY_REPAIR_CALLBACK_SECRET }}
           OPENAI_API_KEY: ${{ secrets.CY_REPAIR_OPENAI_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.CY_REPAIR_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPO: avgrpt030-droid/cypherX
           GITHUB_BASE_BRANCH: main
           ENABLE_ISOLATED_REPAIR: 'true'
