@@ -4,11 +4,12 @@ import threading
 from fastapi import Depends
 lock = threading.Lock()
 from fastapi import FastAPI, Header, HTTPException, BackgroundTasks
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from .config import WEBHOOK_SECRET
 from .db import init_db, create, update, all_incidents, one
 from .projects import router as projects_router, init_projects
+from . import remote_repair
 
 from .portal import router, init_portal
 from fastapi.staticfiles import StaticFiles
@@ -27,20 +28,22 @@ app = FastAPI(title="CypherX Autonomous Recovery Agent", version="7.0.0", lifesp
 
 app.include_router(router)
 app.include_router(projects_router)
+app.include_router(remote_repair.router)
 app.mount("/assets", StaticFiles(directory=Path(__file__).parent / "static"), name="assets")
 
 class ErrorEvent(BaseModel):
-    service: str = "unknown"
-    endpoint: str
-    error_message: str
-    stack_trace: str = ""
-    timestamp: Optional[str] = None
-    severity: str = "high"
+    service: str = Field(default="unknown", max_length=200)
+    endpoint: str = Field(max_length=500)
+    error_message: str = Field(max_length=4000)
+    stack_trace: str = Field(default="", max_length=12000)
+    timestamp: Optional[str] = Field(default=None, max_length=100)
+    severity: str = Field(default="high", max_length=40)
 
 def startup():
     init_db()
     init_portal()
     init_projects()
+    remote_repair.init_remote()
 
 @app.get("/health")
 def health():
@@ -71,7 +74,9 @@ def receive_error(event: ErrorEvent, background: BackgroundTasks,
         raise
     def run():
         try:
-            if os.getenv("LOCAL_DEMO_RECOVERY", "false").lower() == "true":
+            if remote_repair.enabled():
+                remote_repair.dispatch(incident_id, payload)
+            elif os.getenv("LOCAL_DEMO_RECOVERY", "false").lower() == "true":
                 from .local_recovery import recover
                 recover(incident_id, payload, update)
             else:
