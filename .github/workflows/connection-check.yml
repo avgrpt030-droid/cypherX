@@ -1,0 +1,73 @@
+name: CypherX connection check
+on:
+  push:
+    branches: [cypherx-engine-integration]
+    paths: ['.github/workflows/connection-check.yml']
+permissions: {}
+jobs:
+  openai-authentication:
+    if: github.repository == 'avgrpt030-droid/cypherX'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check OpenAI authentication without generating tokens
+        env:
+          OPENAI_API_KEY: ${{ secrets.CY_REPAIR_OPENAI_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, sys, urllib.request, urllib.error
+          key = os.environ.get("OPENAI_API_KEY", "").strip()
+          if not key:
+              print("CY_REPAIR_OPENAI_API_KEY is missing or unavailable.")
+              sys.exit(1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          request = urllib.request.Request("https://api.openai.com/v1/models", headers={"Authorization": "Bearer " + key})
+          try:
+              with opener.open(request, timeout=20) as response:
+                  print("OpenAI authentication HTTP status:", response.status)
+                  sys.exit(0 if response.status == 200 else 1)
+          except urllib.error.HTTPError as error:
+              print("OpenAI authentication HTTP status:", error.code)
+              sys.exit(1)
+          except Exception:
+              print("Unable to reach OpenAI API.")
+              sys.exit(1)
+          PY
+  native-github-identity:
+    if: github.repository == 'avgrpt030-droid/cypherX'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify native GitHub token without exposing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, urllib.request, json
+          req = urllib.request.Request("https://api.github.com/repos/avgrpt030-droid/cypherX", headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"})
+          with urllib.request.urlopen(req, timeout=15) as r:
+              assert r.status == 200 and str(json.load(r)["id"]) == "1491619292"
+          print("Native GitHub token: repository access confirmed (read only)")
+          PY
+      - name: Verify signed workflow identity issuance
+        run: |
+          pip install 'PyJWT[crypto]==2.15.1' 'requests==2.32.3'
+          python3 - <<'PY'
+          import os, requests, jwt
+          audience = "https://cypherx-main.onrender.com/internal/recovery"
+          response = requests.get(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"], params={"audience": audience}, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}, timeout=15, allow_redirects=False)
+          assert response.status_code == 200
+          token = response.json()["value"]
+          issuer = "https://token.actions.githubusercontent.com"
+          key = jwt.PyJWKClient(issuer + "/.well-known/jwks", timeout=5).get_signing_key_from_jwt(token).key
+          claims = jwt.decode(token, key, algorithms=["RS256"], audience=audience, issuer=issuer)
+          assert claims["repository_id"] == "1491619292" and claims["ref"] == "refs/heads/cypherx-engine-integration"
+          assert claims["workflow_ref"] == "avgrpt030-droid/cypherX/.github/workflows/connection-check.yml@refs/heads/cypherx-engine-integration"
+          print("GitHub OIDC: valid signature, audience and development workflow identity")
+          PY

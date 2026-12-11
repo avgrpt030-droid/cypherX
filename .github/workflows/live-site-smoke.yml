@@ -1,0 +1,66 @@
+name: CypherX live website smoke test
+on:
+  push:
+    branches: [cypherx-engine-integration]
+    paths: ['.github/workflows/live-site-smoke.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  live-sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check public pages, health routes and webhook authentication gates
+        run: |
+          python3 - <<'PY'
+          import json
+          import urllib.error
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          http = urllib.request.build_opener(NoRedirect())
+
+          def check(label, url, expected, method="GET", body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(url, data=data, method=method,
+                                           headers={"Content-Type": "application/json"})
+              last_error = None
+              for attempt in range(1, 4):
+                  try:
+                      with http.open(req, timeout=60) as response:
+                          code = response.status
+                      last_error = None
+                      break
+                  except urllib.error.HTTPError as error:
+                      code = error.code
+                      if code not in (502, 503, 504):
+                          last_error = None
+                          break
+                      last_error = error
+                  except Exception as error:
+                      last_error = error
+                  print(label + ": retry " + str(attempt) + " after " + type(last_error).__name__)
+              if last_error is not None:
+                  print(label + ": NETWORK ERROR (" + type(last_error).__name__ + ")")
+                  raise SystemExit(1)
+              print(label + ": HTTP " + str(code))
+              if code != expected:
+                  raise SystemExit(label + " expected HTTP " + str(expected))
+
+          main = "https://cypherx-main.onrender.com"
+          target = "https://cypherx-target.onrender.com"
+          check("Main landing page", main + "/", 200)
+          check("Main health endpoint", main + "/health", 200)
+          check("Main stylesheet", main + "/assets/style.css", 200)
+          check("Main JavaScript", main + "/assets/app.js", 200)
+          check("Target landing page", target + "/", 200)
+          check("Target health endpoint", target + "/health", 200)
+          check("Main webhook rejects unauthenticated events", main + "/webhook/error", 401,
+                "POST", {"service":"smoke-test","endpoint":"/health","error_message":"unauthenticated smoke test"})
+          check("Target admin rejects unauthenticated changes", target + "/admin/bug-mode/on", 401,
+                "POST", {})
+          print("All public website smoke checks passed.")
+          PY

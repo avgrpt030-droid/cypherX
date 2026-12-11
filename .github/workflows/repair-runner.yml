@@ -1,0 +1,44 @@
+name: CypherX isolated repair
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Optional opaque job ID; blank claims the next queued demo
+        required: false
+        type: string
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+concurrency:
+  group: cypherx-hosted-recovery
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/main' && github.repository == 'avgrpt030-droid/cypherX'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install trusted agent dependencies
+        run: pip install -r cypherx-agent/requirements.txt
+      - name: Build isolated test runner
+        run: docker build -f cypherx-agent/sandbox.Dockerfile -t cypherx-test-runner:latest cypherx-agent
+      - name: Recover controlled demo incident
+        working-directory: cypherx-agent
+        env:
+          REPAIR_JOB_ID: ${{ inputs.job_id }}
+          OPENAI_API_KEY: ${{ secrets.CY_REPAIR_OPENAI_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPO: avgrpt030-droid/cypherX
+          GITHUB_BASE_BRANCH: main
+          ENABLE_ISOLATED_REPAIR: 'true'
+          AUTO_MERGE: 'false'
+          AUTO_DEPLOY: 'false'
+        run: python -m app.remote_worker

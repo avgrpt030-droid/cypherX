@@ -1,0 +1,75 @@
+name: CypherX sample target webhook end-to-end test
+on:
+  push:
+    branches: [cypherx-engine-integration]
+    paths:
+      - '.github/workflows/demo-webhook-e2e.yml'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  sample-webhook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Register isolated demo organization and trigger controlled sample incident
+        run: |
+          python3 - <<'PY'
+          import json, secrets, time, urllib.error, urllib.request, uuid
+
+          MAIN = "https://cypherx-main.onrender.com"
+          TARGET = "https://cypherx-target.onrender.com"
+
+          def request(label, url, method="GET", payload=None):
+              data = None if payload is None else json.dumps(payload).encode()
+              req = urllib.request.Request(url, data=data, method=method,
+                                           headers={"Content-Type": "application/json"})
+              last = None
+              for attempt in range(1, 5):
+                  try:
+                      with urllib.request.urlopen(req, timeout=65) as response:
+                          return response.status, response.read().decode()
+                  except urllib.error.HTTPError as error:
+                      body = error.read().decode()
+                      if error.code not in (502, 503, 504):
+                          return error.code, body
+                      last = error
+                  except Exception as error:
+                      last = error
+                  print(label + " retry " + str(attempt) + ": " + type(last).__name__)
+                  time.sleep(5)
+              raise RuntimeError(label + " unavailable: " + type(last).__name__)
+
+          for label, url in (("Main health", MAIN + "/health"), ("Target health", TARGET + "/health")):
+              code, body = request(label, url)
+              if code != 200:
+                  raise SystemExit(label + " failed with HTTP " + str(code))
+              print(label + ": HTTP 200")
+
+          slug = "cypherx-team"
+          email = "cypherx-demo-" + secrets.token_hex(8) + "@example.invalid"
+          password = secrets.token_urlsafe(36)
+          code, body = request("Register demo organization", MAIN + "/api/register", "POST",
+                               {"name": "CypherX Demo", "slug": slug,
+                                "email": email, "password": password})
+          if code == 200:
+              print("Demo organization registered with a throwaway admin account.")
+          elif code == 409:
+              print("Demo organization slug already exists; reusing the registered organization.")
+          else:
+              raise SystemExit("Organization setup failed with HTTP " + str(code) + ": " + body[:300])
+
+          cart_id = "cypherx-e2e-" + uuid.uuid4().hex[:12]
+          code, body = request("Controlled checkout failure", TARGET + "/checkout", "POST",
+                               {"cart_id": cart_id})
+          if code != 500:
+              raise SystemExit("Expected controlled checkout HTTP 500; received " + str(code) + ": " + body[:300])
+          try:
+              detail = json.loads(body).get("detail", "")
+          except Exception:
+              detail = body
+          if detail != "Checkout failed; incident reported":
+              raise SystemExit("Target did not confirm webhook delivery: " + str(detail)[:300])
+          print("Target checkout: HTTP 500 (expected controlled failure).")
+          print("Target confirmed the main webhook accepted the incident.")
+          print("END_TO_END_WEBHOOK_DELIVERY=PASS")
+          PY
